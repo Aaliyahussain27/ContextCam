@@ -10,7 +10,7 @@ export async function runLocalOCR(imagePath) {
   try {
     if (!NativeModules.TextRecognition) {
       throw new Error(
-        'On-device OCR is not available in Expo Go. Add EXPO_PUBLIC_GEMINI_API_KEY to .env and restart Expo, or create a development build.'
+        'On-device OCR is not available in Expo Go. Please create a development build.'
       );
     }
 

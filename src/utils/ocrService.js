@@ -1,16 +1,9 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import NetInfo from '@react-native-community/netinfo';
 import { runLocalOCR } from './localOcr';
 import { showToast } from './toast';
+import { getApiConfig } from './apiConfig';
 
-const MODEL_CANDIDATES = [
-  process.env.EXPO_PUBLIC_GEMINI_MODEL,
-  'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-].filter(Boolean);
-
-const CLOUD_OCR_TIMEOUT = 20000; // 20s — ensure we fall back to local OCR promptly
+const CLOUD_OCR_TIMEOUT = 20000; // 20s - ensure we fall back to local OCR promptly
 
 async function getIsOnline() {
   try {
@@ -59,72 +52,55 @@ function getMimeType(uri) {
   const ext = uri.split('?')[0].split('.').pop()?.toLowerCase();
   switch (ext) {
     case 'png': return 'image/png';
-    case 'webp': return 'image/webp';
-    case 'heic': return 'image/heic';
     default: return 'image/jpeg';
   }
 }
 
-async function runGeminiOCR(imagePath, apiKey) {
-  const genAI = new GoogleGenerativeAI(apiKey);
+/**
+ * Sends image data to backend proxy for OCR extraction.
+ * No client-side Gemini SDK calls or keys.
+ */
+async function runProxyOCR(imagePath, apiUrl, apiToken) {
   const imageData = await getImageBase64(imagePath);
   const mimeType = getMimeType(imagePath);
 
-  let lastError = null;
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+  if (apiToken) {
+    headers['Authorization'] = `Bearer ${apiToken}`;
+  }
 
-  for (const modelName of MODEL_CANDIDATES) {
-    try {
-      const model = genAI.getGenerativeModel({ model: modelName });
-      const response = await model.generateContent([
-        {
-          inlineData: {
-            mimeType,
-            data: imageData,
-          },
-        },
-        'Extract ALL readable text from this image accurately. Return ONLY the raw extracted text without markdown formatting, code fences, commentary, or summaries.',
-      ]);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CLOUD_OCR_TIMEOUT);
 
-      const extractedText = response?.response?.text()?.trim() || '';
-      if (extractedText) {
-        return {
-          success: true,
-          text: extractedText,
-          isOffline: false,
-        };
-      }
-    } catch (modelError) {
-      lastError = modelError;
-      if (__DEV__) {
-        console.warn(`[Gemini OCR ${modelName} attempt]:`, modelError.message);
-      }
+  try {
+    const response = await fetch(`${apiUrl}/api/ocr`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ imageBase64: imageData, mimeType }),
+      signal: controller.signal,
+    });
+
+    const result = await response.json().catch(() => ({}));
+
+    if (response.ok && result.success && result.text) {
+      return {
+        success: true,
+        text: result.text,
+        isOffline: false,
+      };
     }
-  }
 
-  throw lastError || new Error('All Gemini model candidates failed for Cloud OCR.');
-}
-
-async function runProxyOCR(imagePath, apiUrl) {
-  const imageData = await getImageBase64(imagePath);
-  const mimeType = getMimeType(imagePath);
-  const response = await fetch(`${apiUrl}/api/ocr`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageBase64: imageData, mimeType }),
-  });
-  const result = await response.json();
-  if (result.success && result.text) {
-    return {
-      success: true,
-      text: result.text,
-      isOffline: false,
-    };
+    throw new Error(result.error || 'Proxy OCR failed');
+  } finally {
+    clearTimeout(timeoutId);
   }
-  throw new Error(result.error || 'Proxy OCR failed');
 }
 
 /**
- * Hybrid OCR: Gemini when online + keyed (or proxy), otherwise local OCR (Tesseract on web, ML Kit on native builds).
+ * Hybrid OCR: Backend Proxy OCR when online, otherwise on-device OCR (ML Kit / Tesseract).
+ * If the backend is unreachable or fails, cleanly switches to the local on-device OCR path.
  */
 export async function runOCR(imagePath) {
   if (!imagePath) {
@@ -136,45 +112,30 @@ export async function runOCR(imagePath) {
     };
   }
 
-  const apiUrl = process.env.EXPO_PUBLIC_API_URL;
-  const apiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY;
+  const { isValid, apiUrl, apiToken } = getApiConfig();
 
   try {
     const isOnline = await getIsOnline();
 
-    if (isOnline && (apiUrl || apiKey)) {
-      showToast('Online: Extracting text with Gemini AI...');
-
-      const cloudPromise = apiUrl
-        ? runProxyOCR(imagePath, apiUrl).catch((err) => {
-            if (apiKey) return runGeminiOCR(imagePath, apiKey);
-            throw err;
-          })
-        : runGeminiOCR(imagePath, apiKey);
-
-      let timeoutId;
-      const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error('Cloud OCR timed out')), CLOUD_OCR_TIMEOUT);
-      });
-
+    if (isOnline && isValid) {
+      showToast('Online: Extracting text with AI proxy...');
       try {
-        const cloudResult = await Promise.race([cloudPromise, timeoutPromise]);
-        clearTimeout(timeoutId);
+        const cloudResult = await runProxyOCR(imagePath, apiUrl, apiToken);
         if (cloudResult.success && cloudResult.text) {
           showToast('Text extracted successfully');
           return cloudResult;
         }
       } catch (cloudError) {
-        clearTimeout(timeoutId);
         if (__DEV__) {
-          console.warn('[Cloud OCR failed, checking local OCR]:', cloudError.message);
+          console.warn('[Proxy OCR failed, switching to local OCR]:', cloudError.message);
         }
         showToast('Cloud OCR unavailable. Switching to on-device OCR...');
       }
-    } else if (!apiKey && !apiUrl) {
-      showToast('No Gemini API key or proxy found. Trying on-device OCR...');
+    } else if (!isValid && isOnline) {
+      showToast('Backend proxy not configured. Using on-device OCR...');
     }
 
+    // Direct fallback to existing local OCR path (ML Kit / Tesseract)
     return await runLocalOCR(imagePath);
   } catch (error) {
     const errorMsg = error?.message || 'OCR extraction failed';
