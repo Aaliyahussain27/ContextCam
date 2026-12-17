@@ -30,7 +30,7 @@ export default function ResultScreen() {
     setSaving(true);
     try {
       const success = await saveToHistory({
-        mode: result.mode || 'HEALTH',
+        mode: result.mode || 'GENERIC',
         extractedText: result.extractedText || '',
         analysis: result.analysis || '',
         timestamp: result.timestamp || new Date().toISOString(),
@@ -159,7 +159,7 @@ export default function ResultScreen() {
         <Text style={styles.sectionTitle}>Contextual Analysis</Text>
         <View style={styles.textBox}>
           <Text style={styles.bodyText} selectable>
-            {formattedAnalysis || result.analysis || 'No analysis available.'}
+            {formattedAnalysis || result.analysis || result.error || 'No analysis available.'}
           </Text>
         </View>
       </View>

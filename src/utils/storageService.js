@@ -70,7 +70,7 @@ export async function saveToHistory(scan) {
 
     const newScan = {
       id: `${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      mode: scan.mode || 'HEALTH',
+      mode: scan.mode || 'GENERIC',
       extractedText: scan.extractedText || '',
       analysis: scan.analysis || '',
       savedAt: new Date().toISOString(),

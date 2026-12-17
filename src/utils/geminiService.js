@@ -1,6 +1,9 @@
 import { showToast } from './toast';
 import { getApiConfig } from './apiConfig';
 
+const MAX_ANALYSIS_CHARS = 20000;
+const ANALYSIS_TIMEOUT_MS = 45000;
+
 /**
  * Analyzes OCR text with the backend proxy server.
  * All direct Gemini SDK calls and client-side API keys have been removed.
@@ -13,12 +16,24 @@ import { getApiConfig } from './apiConfig';
  * @param {'HEALTH' | 'LEGAL' | 'ACADEMIC'} mode - The analysis mode.
  * @returns {Promise<{success: boolean, data?: string, error?: string}>}
  */
-export async function callGemini(text, mode = 'HEALTH') {
+export async function callGemini(text, mode) {
   if (!text || text.trim().length === 0) {
     return {
       success: false,
       error: 'No text provided for analysis.',
     };
+  }
+
+  if (!['HEALTH', 'LEGAL', 'ACADEMIC'].includes(mode)) {
+    const error = 'Choose a document mode before requesting analysis.';
+    showToast(error);
+    return { success: false, error };
+  }
+
+  if (text.length > MAX_ANALYSIS_CHARS) {
+    const error = `Text exceeds the ${MAX_ANALYSIS_CHARS.toLocaleString()} character limit. Scan a shorter section and try again.`;
+    showToast(error);
+    return { success: false, error };
   }
 
   const { isValid, apiUrl, apiToken, error: configError } = getApiConfig();
@@ -41,18 +56,20 @@ export async function callGemini(text, mode = 'HEALTH') {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000); // 20s timeout
-
-    const response = await fetch(`${apiUrl}/api/analyze`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ text, mode }),
-      signal: controller.signal,
-    }).finally(() => {
+    const timeoutId = setTimeout(() => controller.abort(), ANALYSIS_TIMEOUT_MS);
+    let response;
+    let result;
+    try {
+      response = await fetch(`${apiUrl}/api/analyze`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text, mode }),
+        signal: controller.signal,
+      });
+      result = await response.json().catch(() => ({}));
+    } finally {
       clearTimeout(timeoutId);
-    });
-
-    const result = await response.json().catch(() => ({}));
+    }
 
     if (response.ok && result.success && result.data) {
       return {

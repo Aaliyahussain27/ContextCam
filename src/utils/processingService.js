@@ -9,7 +9,7 @@ import { showToast } from './toast';
  *
  * @param {string} extractedText - Raw OCR text.
  * @param {'HEALTH' | 'LEGAL' | 'ACADEMIC' | null} [modeOverride=null] - User-selected mode override.
- * @returns {Promise<{success: boolean, extractedText: string, mode: string, analysis: string, isOffline?: boolean, timestamp: string, error?: string}>}
+ * @returns {Promise<{success: boolean, extractedText: string, mode: string|null, analysis: string, isOffline?: boolean, timestamp: string, error?: string}>}
  */
 export async function processScan(extractedText, modeOverride = null) {
   if (!extractedText || extractedText.trim().length === 0) {
@@ -34,7 +34,31 @@ export async function processScan(extractedText, modeOverride = null) {
 
     // 1. Detect mode locally first using keyword heuristics
     const localDetection = detectMode(extractedText);
-    const mode = modeOverride || localDetection.mode || 'HEALTH';
+    const allowedModes = ['HEALTH', 'LEGAL', 'ACADEMIC'];
+    if (modeOverride && !allowedModes.includes(modeOverride)) {
+      return {
+        success: false,
+        error: 'Invalid document mode selected.',
+        extractedText,
+        mode: null,
+        analysis: '',
+        timestamp: new Date().toISOString(),
+      };
+    }
+    const mode = modeOverride || localDetection.mode;
+
+    if (!mode) {
+      const analysis = 'Document type is unclear. Select a mode below to generate contextual analysis.';
+      showToast('Document type unclear. Select a mode to continue.');
+      return {
+        success: true,
+        extractedText,
+        mode: null,
+        analysis,
+        isOffline: !isOnline,
+        timestamp: new Date().toISOString(),
+      };
+    }
 
     // 2. Offline Mode Handling
     if (!isOnline) {
@@ -56,10 +80,11 @@ export async function processScan(extractedText, modeOverride = null) {
 
     if (!analysisResult.success) {
       return {
-        success: true,
+        success: false,
         extractedText,
         mode,
-        analysis: analysisResult.error || 'AI analysis temporarily unavailable. Showing extracted text.',
+        analysis: '',
+        error: analysisResult.error || 'AI analysis temporarily unavailable.',
         isOffline: false,
         timestamp: new Date().toISOString(),
       };

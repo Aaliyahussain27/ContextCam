@@ -1,9 +1,14 @@
 import NetInfo from '@react-native-community/netinfo';
+import { Image, Platform } from 'react-native';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { runLocalOCR } from './localOcr';
 import { showToast } from './toast';
 import { getApiConfig } from './apiConfig';
 
-const CLOUD_OCR_TIMEOUT = 20000; // 20s - ensure we fall back to local OCR promptly
+const CLOUD_OCR_TIMEOUT = 45000;
+const MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_COMPRESSED_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 2000;
 
 async function getIsOnline() {
   try {
@@ -14,20 +19,52 @@ async function getIsOnline() {
   }
 }
 
-/**
- * Universal base64 converter that works across Web, iOS, Android, Expo Go, and Dev Client.
- * Prefer data URIs (camera capture now requests base64) so we skip fragile file:// fetch.
- */
-async function getImageBase64(uri) {
-  if (!uri) throw new Error('No image URI provided');
+function getBase64ByteLength(uri) {
+  const commaIndex = uri.indexOf(',');
+  if (commaIndex < 0 || !/;base64/i.test(uri.slice(0, commaIndex))) return null;
+  const encoded = uri.slice(commaIndex + 1);
+  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+  return Math.floor(encoded.length * 3 / 4) - padding;
+}
 
+function tooLargeError(maxBytes) {
+  const error = new Error(`Image exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MB limit.`);
+  error.code = 'IMAGE_TOO_LARGE';
+  return error;
+}
+
+async function getImageByteLength(uri) {
   if (uri.startsWith('data:')) {
-    const parts = uri.split(',');
-    return parts[1] || parts[0];
+    const byteLength = getBase64ByteLength(uri);
+    if (byteLength !== null) return byteLength;
+  }
+
+  if (Platform.OS !== 'web') {
+    const { File } = await import('expo-file-system');
+    const fileSize = new File(uri).size;
+    if (fileSize !== null) return fileSize;
   }
 
   const response = await fetch(uri);
+  if (!response.ok) throw new Error('Failed to read the selected image.');
   const blob = await response.blob();
+  return blob.size;
+}
+
+function getImageDimensions(uri) {
+  return new Promise((resolve, reject) => {
+    Image.getSize(uri, (width, height) => resolve({ width, height }), reject);
+  });
+}
+
+async function getImageBase64(uri) {
+  const response = await fetch(uri);
+  if (!response.ok) throw new Error('Failed to read the compressed image.');
+  const blob = await response.blob();
+  if (blob.size > MAX_COMPRESSED_IMAGE_BYTES) {
+    throw tooLargeError(MAX_COMPRESSED_IMAGE_BYTES);
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
@@ -43,17 +80,34 @@ async function getImageBase64(uri) {
   });
 }
 
-function getMimeType(uri) {
-  if (!uri) return 'image/jpeg';
-  if (uri.startsWith('data:')) {
-    const match = uri.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-    if (match) return match[1];
+async function compressAndEncodeImage(uri) {
+  const sourceBytes = await getImageByteLength(uri);
+  if (!Number.isFinite(sourceBytes) || sourceBytes <= 0) {
+    throw new Error('The selected image could not be read.');
   }
-  const ext = uri.split('?')[0].split('.').pop()?.toLowerCase();
-  switch (ext) {
-    case 'png': return 'image/png';
-    default: return 'image/jpeg';
+  if (sourceBytes > MAX_SOURCE_IMAGE_BYTES) {
+    throw tooLargeError(MAX_SOURCE_IMAGE_BYTES);
   }
+
+  const { width, height } = await getImageDimensions(uri);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error('The selected image has invalid dimensions.');
+  }
+  const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(width, height));
+  const context = ImageManipulator.ImageManipulator.manipulate(uri);
+  if (scale < 1) {
+    context.resize({
+      width: Math.round(width * scale),
+      height: Math.round(height * scale),
+    });
+  }
+  const renderedImage = await context.renderAsync();
+  const compressedImage = await renderedImage.saveAsync({
+    format: ImageManipulator.SaveFormat.JPEG,
+    compress: 0.75,
+  });
+
+  return getImageBase64(compressedImage.uri);
 }
 
 /**
@@ -61,9 +115,6 @@ function getMimeType(uri) {
  * No client-side Gemini SDK calls or keys.
  */
 async function runProxyOCR(imagePath, apiUrl, apiToken) {
-  const imageData = await getImageBase64(imagePath);
-  const mimeType = getMimeType(imagePath);
-
   const headers = {
     'Content-Type': 'application/json',
   };
@@ -75,10 +126,15 @@ async function runProxyOCR(imagePath, apiUrl, apiToken) {
   const timeoutId = setTimeout(() => controller.abort(), CLOUD_OCR_TIMEOUT);
 
   try {
+    const imageData = await compressAndEncodeImage(imagePath);
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error('OCR upload timed out'), { name: 'AbortError' });
+    }
+
     const response = await fetch(`${apiUrl}/api/ocr`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ imageBase64: imageData, mimeType }),
+      body: JSON.stringify({ imageBase64: imageData, mimeType: 'image/jpeg' }),
       signal: controller.signal,
     });
 
@@ -126,6 +182,14 @@ export async function runOCR(imagePath) {
           return cloudResult;
         }
       } catch (cloudError) {
+        if (cloudError?.code === 'IMAGE_TOO_LARGE') {
+          showToast(cloudError.message);
+          return {
+            success: false,
+            error: cloudError.message,
+            text: '',
+          };
+        }
         if (__DEV__) {
           console.warn('[Proxy OCR failed, switching to local OCR]:', cloudError.message);
         }

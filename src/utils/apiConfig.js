@@ -26,9 +26,6 @@ export function getApiConfig() {
   // http:// is permitted strictly during local development (__DEV__ === true)
   if (!__DEV__ && !apiUrl.startsWith('https://')) {
     const errorMsg = 'Insecure connection blocked: Production builds must use HTTPS.';
-    if (__DEV__) {
-      console.error(`[API Config]: ${errorMsg} Got: ${apiUrl}`);
-    }
     return {
       isValid: false,
       apiUrl: '',

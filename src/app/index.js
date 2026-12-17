@@ -35,6 +35,12 @@ export default function CameraScreen() {
   }, []);
 
   useEffect(() => {
+    return () => {
+      if (photo?.startsWith('blob:')) URL.revokeObjectURL(photo);
+    };
+  }, [photo]);
+
+  useEffect(() => {
     if (permission && !permission.granted && permission.canAskAgain) {
       requestPermission();
     }
@@ -47,7 +53,6 @@ export default function CameraScreen() {
       setCapturing(true);
       const picture = await cameraRef.current.takePictureAsync({
         quality: 0.7,
-        base64: true,
       });
 
       if (!isMounted.current) return;

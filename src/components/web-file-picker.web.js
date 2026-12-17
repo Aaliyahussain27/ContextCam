@@ -9,13 +9,8 @@ export function WebFilePicker({ onSelect, disabled }) {
     const file = event.target?.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      if (typeof e.target?.result === 'string') {
-        onSelect?.(e.target.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    onSelect?.(URL.createObjectURL(file));
+    event.target.value = '';
   };
 
   return (

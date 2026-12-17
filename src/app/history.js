@@ -105,7 +105,7 @@ export default function HistoryScreen() {
       <Pressable style={styles.scanItem} onPress={() => handleViewDetails(item)}>
         {/* Mode Badge */}
         <View style={[styles.modeBadge, { backgroundColor: getModeColor(item.mode) }]}>
-          <Text style={styles.modeBadgeText}>{item.mode || 'HEALTH'}</Text>
+          <Text style={styles.modeBadgeText}>{item.mode || 'GENERIC'}</Text>
         </View>
 
         {/* Scan Info */}

@@ -37,7 +37,7 @@ export async function exportScanAsPDF(scan) {
         </head>
         <body>
           <h1>ContextCam Scan Report</h1>
-          <div class="mode-badge">${escapeHtml(scan.mode || 'HEALTH')}</div>
+          <div class="mode-badge">${escapeHtml(scan.mode || 'GENERIC')}</div>
           
           <div class="section">
             <div class="section-title">Extracted Text</div>

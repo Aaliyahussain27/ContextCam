@@ -25,11 +25,11 @@ export async function runLocalOCR(imagePath) {
     // If given a base64 data URI, write it to a temporary file first.
     if (imagePath.startsWith('data:')) {
       const base64Data = imagePath.split(',')[1] || imagePath;
-      const fileName = `temp_ocr_${Date.now()}.jpg`;
+      const fileName = `temp_ocr_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
       const tempFile = new File(Paths.cache, fileName);
+      tempFilePath = tempFile;
       tempFile.write(base64Data, { encoding: 'base64' });
       resolvedPath = tempFile.uri;
-      tempFilePath = tempFile;
     }
 
     showToast('Extracting text with on-device OCR (offline)...');
@@ -64,9 +64,9 @@ export async function runLocalOCR(imagePath) {
   } finally {
     if (tempFilePath) {
       try {
-        tempFilePath.delete();
-      } catch {
-        // cleanup ignore
+        if (tempFilePath.exists) tempFilePath.delete();
+      } catch (cleanupError) {
+        console.warn('[Local OCR cleanup error]:', cleanupError?.message || cleanupError);
       }
     }
   }
